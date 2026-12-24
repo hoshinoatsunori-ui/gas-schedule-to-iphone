@@ -25,7 +25,7 @@ gas/
   appsscript.json     マニフェスト（タイムゾーン Asia/Tokyo）
 shortcut/
   README.md           iPhoneショートカット「予定追加」の作り方
-  README-change.md    iPhoneショートカット「予定変更」の作り方（実機で未確認）
+  README-change.md    iPhoneショートカット「予定変更」の作り方（全体は実機で未確認）
 tests/                GASのテスト（Node.js）
 docs/figures/         図
 ```
@@ -74,6 +74,7 @@ docs/figures/         図
 
 1. 「iPhoneに反映」ボタンを**長押し** →「共有…」→「予定変更」
 2. 反映したい変更にチェックを入れて「完了」
+3. 古い予定の削除の確認画面が出たら、削除を選ぶ
 
 月曜からの変更をすべて載せるので、途中のメールを見逃しても、最新の1通を反映すれば追いつけます（例外は「既知の制約」を参照）。
 
