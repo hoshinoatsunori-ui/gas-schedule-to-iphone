@@ -176,9 +176,21 @@ test('記号を含むタイトルでも表示と一覧の選択が崩れない',
   assert.equal(entries(mail)[0].t, '<b>&v1.0');
 });
 
+const KEPT_NOTE = '（同じタイトル・開始日時の予定がほかにもあるため、古い予定は自動で消えません。iPhoneで確認してください）';
+
+test('同じ内容の予定が残っている変更は、自動で消えないことを知らせる', () => {
+  const twin = { ...A, id: 'a2' };
+  for (const moved of [A2, { ...A, location: '別室' }]) {
+    const [mail] = week([A, twin]).day(22, [moved, twin]);
+    assert.ok(mail.text.includes(KEPT_NOTE));
+    assert.ok(mail.html.includes(KEPT_NOTE));
+  }
+  assert.ok(!week([A]).day(22, [A2])[0].text.includes(KEPT_NOTE));
+});
+
 test('同じ内容の予定が残っている中止は、消す対象にしない', () => {
   const [mail] = week([A, { ...A, id: 'a2' }]).day(22, [A]);
-  assert.match(mail.text, /■ 中止・週外へ移動：定例\n  12\/22\(火\) 10:00-11:00 @会議室\n  （同じ予定が残っているため、iPhoneへの反映対象には含めていません）/);
+  assert.ok(mail.text.includes('■ 中止・週外へ移動：定例\n  12/22(火) 10:00-11:00 @会議室\n  ' + KEPT_NOTE));
   assert.equal(data(mail), null);
   assert.doesNotMatch(mail.html, /長押し/);
 });
@@ -215,12 +227,13 @@ test('テスト送信は、sendTestMail の予定に対する変更・追加・�
   m.g.sendTestChangeMail();
   const first = decode(m.mails[0]);
   const d = data(m.mails[1]);
-  const [a, b, c] = d.labels.map(l => d.events[l]);
-  assert.equal(m.mails[1].subject, '【テスト】予定の変更（3件）');
+  const [a, b, c, e] = d.labels.map(l => d.events[l]);
+  assert.equal(m.mails[1].subject, '【テスト】予定の変更（4件）');
   assert.deepEqual([a.t, a.s, a.d], ['テスト予定A', '2026/12/26 11:00', 0]);
   assert.equal(a.o[0].s, first.events[first.labels[0]].s);
   assert.deepEqual([b.t, b.d], ['テスト予定C', 0]);
   assert.deepEqual([c.t, c.d, c.o[0].s], ['テスト予定B', 1, first.events[first.labels[1]].s]);
+  assert.deepEqual([e.t, e.d, e.o], ['テスト終日', 1, [{ t: 'テスト終日', s: '2026/12/27 00:00' }]]);
   assert.equal(m.props.size, 0);
 });
 

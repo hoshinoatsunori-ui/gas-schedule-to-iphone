@@ -32,13 +32,20 @@ function saveState_(state) {
   }
 }
 
+/** 保存した記録を返す。ない・壊れている場合は null（次の月曜の送信で作り直される） */
 function loadState_() {
   const props = PropertiesService.getScriptProperties();
   const count = Number(props.getProperty(STATE_KEY + 'COUNT'));
   if (!count) return null;
   let data = '';
   for (let i = 0; i < count; i++) data += props.getProperty(STATE_KEY + i);
-  return JSON.parse(Utilities.newBlob(Utilities.base64Decode(data)).getDataAsString('UTF-8'));
+  try {
+    return JSON.parse(Utilities.newBlob(Utilities.base64Decode(data)).getDataAsString('UTF-8'));
+  } catch (err) {
+    // 保存の途中で失敗すると、新旧の分割データが混ざって読めなくなる
+    Logger.log('⚠ 今週の記録を読み込めません: ' + err.message);
+    return null;
+  }
 }
 
 /** 月曜のメールで送った内容を保存する */

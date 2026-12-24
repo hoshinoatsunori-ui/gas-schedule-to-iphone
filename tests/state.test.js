@@ -88,6 +88,21 @@ test('保存データがなければ null', () => {
   assert.equal(load().g.loadState_(), null);
 });
 
+test('保存データが壊れていたら記録なしとして扱い、次の月曜に復旧する', () => {
+  for (const breakIt of [p => p.set('WEEK_STATE_0', 'eyJ3'), p => p.delete('WEEK_STATE_0')]) {
+    const m = load([MEETING]);
+    m.g.sendWeeklySchedule();
+    breakIt(m.props);
+    m.setNow('2026-12-22T07:10');
+    m.g.sendWeeklyChanges();
+    assert.equal(m.mails.length, 1);
+    assert.match(m.logs.join('\n'), /記録を読み込めません/);
+    m.setNow('2026-12-28T07:10');
+    m.g.sendWeeklySchedule();
+    assert.equal(plain(m.g.loadState_()).week, '2026/12/28');
+  }
+});
+
 const MEETING = { id: 'a', title: '定例', start: '2026-12-22T10:00', end: '2026-12-22T11:00' };
 
 test('月曜の送信後に送った内容を保存する', () => {

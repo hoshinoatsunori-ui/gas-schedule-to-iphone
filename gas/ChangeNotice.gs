@@ -59,7 +59,7 @@ function sendWeeklyChanges() {
 
 /** 動作確認用：sendTestMail を「予定追加」で登録した後、同じ日に実行する */
 function sendTestChangeMail() {
-  const [a, b] = testItems_();
+  const [a, b, allDay] = testItems_();
   const later = (d, hours) => new Date(d.getTime() + hours * 60 * 60 * 1000);
   const moved = { ...a, start: later(a.start, 1), end: later(a.end, 1) };
   const added = { ...b, title: 'テスト予定C', start: later(a.start, 3), end: later(a.end, 3) };
@@ -70,6 +70,7 @@ function sendTestChangeMail() {
   sendChangeMail_('【テスト】予定の変更', 'テスト送信（変更）', getMondayStart_(a.start), [
     buildChange_(sentRec(a), buildEvent_(moved), []),
     buildChange_(sentRec(b), null, []),
+    buildChange_(sentRec(allDay), null, []),
     buildChange_({ base: null, last: null, sent: [] }, buildEvent_(added), []),
   ]);
 }
@@ -88,17 +89,18 @@ function lastKnown_(rec) {
  * others は今も残っているほかの予定。同じタイトル・開始日時なら、消さないよう対象から外す
  */
 function buildChange_(rec, now, others) {
-  const isKept = o => others.some(x => sameOld_(x, o));
+  const all = now ? addSent_(rec.sent, now) : rec.sent;
+  const targets = all.filter(o => !others.some(x => sameOld_(x, o)));
+  const kept = targets.length < all.length;
   if (!now) {
     const ev = lastKnown_(rec);
     return {
       kind: '中止', heading: '中止・週外へ移動', ev, details: describe_(ev), cancelled: true,
-      targets: rec.sent.filter(o => !isKept(o)),
+      targets, kept,
     };
   }
 
-  const targets = addSent_(rec.sent, now).filter(o => !isKept(o));
-  const change = { ev: now, cancelled: false, targets };
+  const change = { ev: now, cancelled: false, targets, kept };
   if (!rec.base) return { ...change, kind: '追加', heading: '追加', details: describe_(now) };
   if (sameEvent_(rec.base, now)) {
     return { ...change, kind: '変更', heading: '変更（元に戻りました）', details: describe_(now) };
@@ -128,9 +130,9 @@ function sendChangeMail_(subject, heading, monday, changes) {
   let listHtml = '';
 
   sorted.forEach(c => {
-    const lines = c.targets.length || !c.cancelled
-      ? c.details
-      : c.details.concat('（同じ予定が残っているため、iPhoneへの反映対象には含めていません）');
+    const lines = c.kept
+      ? c.details.concat('（同じタイトル・開始日時の予定がほかにもあるため、古い予定は自動で消えません。iPhoneで確認してください）')
+      : c.details;
     text += `\n■ ${c.heading}：${c.ev.t}\n${lines.map(x => `  ${x}\n`).join('')}`;
     listHtml += `<li style="margin-bottom:8px">${c.heading}：<b>${escHtml_(c.ev.t)}</b><br>`
               + `<small>${lines.map(escHtml_).join('<br>')}</small></li>`;
