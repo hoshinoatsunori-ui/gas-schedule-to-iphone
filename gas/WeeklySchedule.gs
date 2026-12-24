@@ -45,6 +45,7 @@ function sendWeeklySchedule() {
   const items = fetchWeekItems_(start);
   const rangeLabel = weekLabel_(start);
   sendMail_(`【今週の予定】${rangeLabel}`, `${rangeLabel} の予定`, items);
+  recordWeeklyMail_(start, items);   // 週の途中の変更を見つけるために保存（WeekState.gs）
 }
 
 /** 月曜0:00から1週間の予定を取得する */
