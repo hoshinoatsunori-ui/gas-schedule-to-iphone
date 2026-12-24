@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 今週の予定が変わった翌朝に変更メールを送り、iPhoneに登録済みの古い予定を入れ替え・削除できるようにする。
+**Goal:** 今週の予定が変わった翌朝に変更メールを送り、新しいショートカット「予定変更」でiPhoneの古い予定を入れ替え・削除できるようにする。
 
-**Architecture:** 月曜の送信時に予定と印をスクリプトプロパティへ保存し、火〜日の朝に現在の予定と比べる。変化があれば、月曜からの全変更を既存と同じトークン形式でメールする。ショートカットはメモ欄の印で古い予定を探し、登録後に消す。
+**Architecture:** 月曜の送信後に予定をスクリプトプロパティへ保存し、火〜日の朝に現在の予定と比べる。変化があれば、月曜からの全変更と、消す対象になる過去の内容をトークンにしてメールする。月曜のメールと「予定追加」は変えない。
 
 **Tech Stack:** Google Apps Script (V8)、Node.js標準の `node:test`、iPhoneショートカット
 
@@ -13,153 +13,97 @@
 ## Global Constraints
 
 - 追加パッケージなし。GASの権限を増やさず `CalendarApp` を使う。
-- 既存トークン形式（`WKSCHED`、`_p`/`_s`、`labels`/`events`、`t,s,e,a,l`）は変えず、項目の追加だけにする。
-- 月曜のメールの見た目は変えない。
-- 中止の予定には `s` / `e` を入れない。
-- 変更メールの送信は火〜日の朝に最大1通。前回の通知から変化がなければ送らない。
-- コメント・文言は日本語。GASの内部関数は末尾 `_`。HTML内の絵文字は数値参照。
+- 月曜のメール（件名・HTML・テキスト・トークン）は1文字も変えない。
+- 変更メールの目印は `WKCHANGE`。中止の登録データに `s`・`e`・`a`・`l` を入れない。
+- 変更メールは火〜日の朝に最大1通。前回の通知から変化がなければ送らない。
+- コメント・文言は日本語。GASの内部関数は末尾 `_`。
 
 ## Review Focus
 
-1. 同じIDの繰り返し予定や、同じ日時・同じタイトルの予定が複数ある → 印が重複しない（Task 2）
-2. 日本語の長い予定が多数ある → 保存が1項目の容量上限を超えない（Task 2）
-3. メール送信が失敗した → 通知済みにならず、翌朝もう一度送られる（Task 3）
-4. 中止した予定が復活した → 同じ印のまま現在の内容で載る（Task 3）
-5. タイトルや場所に `<` や `&` がある → 変更メールの表示が崩れない（Task 3）
+1. 同じIDの繰り返し予定や、同じタイトル・開始日時の予定が複数ある → 残っている予定を消す指示を出さない（Task 2・3）
+2. 日本語の長い予定が多数ある → 保存が1項目9KBを超えない（Task 2）
+3. メール送信が失敗した → 通知済みにならず、次の実行で送られる（Task 3）
+4. 中止した予定が復活した → 現在の内容で載る（Task 3）
+5. タイトルに `<`・`&`・`.` がある → 表示も一覧の選択も崩れない（Task 3）
 
-## ファイル構成
+## ファイル構成と型
 
-| ファイル | 役割 |
-|---|---|
-| `gas/WeeklySchedule.gs`（変更） | 月曜の送信、共通のメール部品、トリガー |
-| `gas/WeekState.gs`（新規） | 印の割り当て、対応付け、保存と読み込み |
-| `gas/ChangeNotice.gs`（新規） | 毎朝の確認、変更メール、そのテスト送信 |
-| `tests/gas-mock.js`（新規） | GASの模擬。`.gs` を1つのコンテキストに読み込む |
-| `tests/*.test.js`（新規） | テスト |
-| `README.md`、`shortcut/README.md`（変更） | 手順と制約 |
-
-共通の型：
-
+- `gas/WeeklySchedule.gs`（変更）：月曜の送信、共通のメール部品、トリガー
+- `gas/WeekState.gs`（新規）：予定の対応付け、保存と読み込み
+- `gas/ChangeNotice.gs`（新規）：毎朝の確認、変更メール、テスト送信
+- `tests/gas-mock.js`、`tests/*.test.js`（新規）
 - `Item` = `{id, title, start: Date, end: Date, allDay, location}`
-- `Ev` = `{t, s, e, a, l}`（`buildEvent_` の戻り値。文字列で比較できる）
-- `Rec` = `{k, id, base: Ev|null, last: Ev|null, touched: boolean}`（`base` = 月曜の内容、`last` = 最後に通知した内容）
-- `State` = `{week: 'yyyy/MM/dd', from: 'yyyy/MM/dd', records: Rec[]}`
+- `Ev` = `{t, s, e, a, l}`（`buildEvent_` の戻り値）
+- `Old` = `{t, s}`（`s` は常に `yyyy/MM/dd HH:mm`）
+- `Rec` = `{id, base: Ev|null, last: Ev|null, touched: boolean, sent: Old[]}`（`base` = 月曜の内容、`last` = 最後に通知した内容、`sent` = 通知したことのある内容）
+- `State` = `{week: 'yyyy/MM/dd', records: Rec[]}`
 
 ---
 
-### Task 0: iPhone実機での事前確認（ユーザー作業）
-
-結果が出るまでTask 4に進まない。削除できない場合は計画を止め、設計を見直す。
-
-- [ ] **Step 1:** iPhoneのカレンダーに、タイトル「削除テスト」、日時は明日、メモ `WKTEST` の予定を手で作る
-- [ ] **Step 2:** 新しいショートカット「削除確認」を作る：共有シートに表示（URL・テキスト）→ カレンダーの予定を検索（開始日が今後7日以内、可能ならメモに `WKTEST` を含む）→ 予定を削除
-- [ ] **Step 3:** メモ欄の条件が選べない場合は、検索 → 各項目を繰り返す → If（繰り返し項目のメモが `WKTEST` を含む）→ 予定を削除、にする
-- [ ] **Step 4:** Safariの共有シートから実行し、次を記録する：メモで絞り込めたか、削除できたか、確認画面が出たか、アクションの日本語名
-
-### Task 1: テスト基盤と予定取得の切り出し
+### Task 1: テスト基盤と共通部品の切り出し
 
 **Files:** Create `tests/gas-mock.js`, `tests/weekly.test.js` / Modify `gas/WeeklySchedule.gs`
 
 **Interfaces:**
-- Produces: `loadGas({now, events}) → {g, mails, props, triggers, setNow(d), setEvents(list), decode(mail)}`。`g` は `.gs` の関数を持つコンテキスト、`decode` は本文のトークンをJSONへ戻す。模擬の予定は `{id,title,start,end,allDay,location}`。タイムゾーンは `Asia/Tokyo`。`g.Date` の現在時刻は `now` に固定する
-- Produces: `fetchWeekItems_(monday: Date) → Item[]`、`buildButtonHtml_(token: string, caption: string) → string`
+- Produces: `loadGas({now, events}) → {g, mails, props, triggers, logs, setNow, setEvents, failMail}`、`decode(mail, prefix) → object`
+- Produces: `fetchWeekItems_(monday: Date) → Item[]`、`buildButtonHtml_(token, caption, shortcutName) → string`、`buildToken_(obj, prefix = TOKEN_PREFIX) → string`、`testItems_() → Item[]`
 
-- [ ] **Step 1:** `tests/weekly.test.js` に現在の動作を固定するテストを書く（リファクタ前から通るもの）
-  - 「テスト送信のトークンが復元できる」：`labels.length === 3`、3件目が `a === 1` かつ `s === e`
-  - 「予定なしは本文に『予定はありません。』、トークンなし」
-  - 「月曜メールのHTML」：2件の予定でHTML全文を期待値として固定（トークン部分は `TOKEN` に置換）
-- [ ] **Step 2:** `node --test tests/` → 全件PASS
-- [ ] **Step 3:** `fetchWeekItems_` と `buildButtonHtml_` を切り出し、`sendWeeklySchedule` と `sendMail_` から使う。`Item.id` は `ev.getId()`
-- [ ] **Step 4:** `node --test tests/` → 全件PASS（出力が変わっていない）
-- [ ] **Step 5:** コミット `予定取得とボタンHTMLを関数に切り出し、テストを追加`
+- [ ] **Step 1:** 現在の動作を固定するテストを書く：テスト送信の復元、予定なし、月曜メールの件名・HTML・テキストの全文一致
+- [ ] **Step 2:** Run: `node --test tests/*.test.js` Expected: 全件PASS（変更前のコードで）
+- [ ] **Step 3:** 4つの関数を切り出す
+- [ ] **Step 4:** Run: `node --test tests/*.test.js` Expected: 全件PASS
+- [ ] **Step 5:** コミット
 
-### Task 2: 印と週の状態
+### Task 2: 週の状態
 
-**Files:** Create `gas/WeekState.gs`, `tests/state.test.js` / Modify `gas/WeeklySchedule.gs`, `tests/weekly.test.js`
+**Files:** Create `gas/WeekState.gs`, `tests/state.test.js` / Modify `gas/WeeklySchedule.gs`
 
 **Interfaces:**
-- Consumes: `fetchWeekItems_`, `buildEvent_`
-- Produces:
-  - `makeKey_(id: string, s: string, used: Set<string>) → string`（`WK` + MD5の16進大文字10桁。`used` と重なれば連番を加えて作り直す）
-  - `reconcile_(records: Rec[], items: Item[]) → {rec: Rec, now: Ev|null}[]`（全記録 + 新しい予定。引数は書き換えない）
-  - `loadState_() → State|null`、`saveState_(state: State) → void`
-  - `searchRange_(state: State) → {from: string, to: string}`（`from` = `state.from`、`to` = 週末日曜の翌日。`yyyy/MM/dd`）
+- Consumes: Task 1の `fetchWeekItems_`、既存の `buildEvent_`
+- Produces: `toOld_(ev: Ev) → Old`、`addSent_(sent: Old[], ev: Ev) → Old[]`（重複は足さない）、`reconcile_(records: Rec[], items: Item[]) → {rec: Rec, now: Ev|null}[]`、`loadState_() → State|null`、`saveState_(state)`、`recordWeeklyMail_(monday: Date, items: Item[])`
 
-`reconcile_` の対応付け（同じIDの中で、上から順に）：
-1. `last.s` が一致する記録
-2. 残った `last` ありの記録と残った予定を、それぞれ日時順に対応付ける
-3. `last` が `null`（中止済み）の記録
-4. 余った予定は新しい記録（`base`・`last` は `null`、`touched` は `false`）、余った記録は `now = null`
+`reconcile_` は同じIDの中で、(1) `last.s` が一致する記録、(2) 残りの `last` ありの記録と予定を日時順、(3) `last` が `null` の記録、の順に対応付ける。余った予定は `{id, base: null, last: null, touched: false, sent: []}`、余った記録は `now = null`。
 
-- [ ] **Step 1:** `tests/state.test.js` に失敗するテストを書く
-  - 「日時が変わっても同じ印」：10:00→14:00で `rec.k` が同じ
-  - 「繰り返し予定の1回だけ移動」：同じIDの火・木のうち木→金で、火の印は火のまま、木の印が金に付く
-  - 「同じID・同じ日時の2件」「移動で空いた日時に新しい回」：印がすべて異なる
-  - 「中止後に復活」：同じ印
-  - 「保存と読み込み」：日本語の長いタイトル・場所の予定100件で、`loadState_()` が元と `deepEqual`、プロパティ1項目がUTF-8で8000バイト以下
-  - 「件数が減ったときに古い分割データが残らない」
-- [ ] **Step 2:** `node --test tests/state.test.js` → 関数未定義でFAIL
-- [ ] **Step 3:** `gas/WeekState.gs` を実装。プロパティ名は `WEEK_STATE_COUNT`、`WEEK_STATE_0`…。デバッグ用の `LAST_RUN` / `LAST_ERROR` には触れない。模擬に `PropertiesService` と `Utilities.computeDigest` を足す
-- [ ] **Step 4:** `tests/weekly.test.js` に失敗するテストを足す
-  - 「月曜の登録データ」：各予定に `k`（`/^WK[0-9A-F]{10}$/`）と `d === 0`、全体に `from` / `to`
-  - 「前週から続く予定」：`from` がその開始日の前日
-  - 「送信後に保存」：`base` と `last` が送った内容と同じ。予定0件でも保存する
-  - 「同じ週に再実行」：印・`base`・`last`・`touched` が変わらない。新しい予定の印は保存データには足さない（翌朝に「追加」として通知される）が、送るトークンには同じ印が入る
-  - 「sendTestMail は保存データを変えない」
-- [ ] **Step 5:** `sendWeeklySchedule` を実装。`from` は週内の最も早い開始日と月曜の早い方の前日。`sendMail_(subject, heading, items, range)` とし、`items` に `k` を持たせる。`sendTestMail` の印は `WKTEST00001`〜`3`、`range` は今日の前後7日
-- [ ] **Step 6:** `node --test tests/` → 全件PASS
-- [ ] **Step 7:** コミット `月曜の送信時に予定の印と内容を保存`
+- [ ] **Step 1:** 失敗するテストを書く：日時変更、繰り返しの1回だけ移動、同じID・同じ日時の2件、中止後の復活、日本語100件の保存と復元（各値がUTF-8で9000バイト未満）、件数が減ったとき古い分割データが残らない、月曜送信後の保存（0件でも）、同じ週の再実行で `base`・`last`・`touched` を引き継ぎ `sent` に足す、送信失敗なら保存しない、`sendTestMail` は保存しない
+- [ ] **Step 2:** Run: `node --test tests/state.test.js` Expected: FAIL（関数未定義）
+- [ ] **Step 3:** 実装。プロパティ名は `WEEK_STATE_COUNT`、`WEEK_STATE_0`…。JSONをBase64にして8000文字ごとに分ける
+- [ ] **Step 4:** Run: `node --test tests/*.test.js` Expected: 全件PASS
+- [ ] **Step 5:** コミット
 
 ### Task 3: 変更メールとトリガー
 
 **Files:** Create `gas/ChangeNotice.gs`, `tests/change.test.js` / Modify `gas/WeeklySchedule.gs`
 
 **Interfaces:**
-- Consumes: Task 1・2の全関数、`buildToken_`、`escHtml_`
-- Produces: `sendWeeklyChanges()`、`sendTestChangeMail()`、`fmtRange_(ev: Ev) → string`
+- Consumes: Task 1・2の全関数
+- Produces: `sendWeeklyChanges()`、`sendTestChangeMail()`、`fmtRange_(ev: Ev) → string`、`CONFIG.CHANGE_SHORTCUT_NAME = '予定変更'`
 
 表示：
-
 - 件名 `【予定の変更】12/21〜12/27（3件）`、ボタン `iPhoneに反映（長押し）`
 - 種別は `変更` / `追加` / `中止・週外へ移動`。`base` と同じ内容に戻ったものは `変更（元に戻りました）`
-- 日時は `12/22(火) 10:00-11:00`、日またぎは `12/22(火) 22:00-12/23(水) 08:00`、終日は `12/22(火) 終日`、複数日の終日は `12/22(火)-12/23(水) 終日`
-- 変更は `base` から現在への違いだけを `旧 → 新` で示す（日時・タイトル・場所。空の場所は `なし`）
-- 選択画面の表示名は `01 変更 12/23(水) 14:00 定例`。中止は最後に通知した日時を使い、種別は短く `中止`
-- 並びは日時順。中止の登録データは `{k, d: 1, t}`、それ以外は `{t, s, e, a, l, k, d: 0}`
+- 日時は `12/22(火) 10:00-11:00`、日またぎ `12/22(火) 22:00-12/23(水) 08:00`、終日 `12/22(火) 終日`、複数日 `12/22(火)-12/23(水) 終日`
+- 変更は `base` との違いだけを `旧 → 新` で示す（日時・タイトル・場所。空の場所は `なし`）
+- 表示名は `01 変更 12/23(水) 14:00 定例`、種別は `変更`/`追加`/`中止`、中止は最後に通知した日時。並びは日時順
+- `from` = 月曜と `o` の開始日の早い方の前日、`to` = 次の月曜と `o` の開始日の遅い方の翌日
 
-- [ ] **Step 1:** `tests/change.test.js` に失敗するテストを書く（月曜に送信 → 火曜以降に実行）
-  - 「変化なし」「月曜」「保存データなし」「別の週の保存データ」：メール0通
-  - 「変更・追加・中止」：1通。件名、各行の文言、トークンの `d`、中止に `s`/`e` がないこと、変更の `k` が月曜と同じこと
-  - 「同じ変更を翌日もう一度」：2通目は送らない
-  - 「火曜に変更、水曜に別の変更」：水曜のメールに両方載る
-  - 「火曜に変更、水曜に元に戻る」：水曜に1通、`元に戻りました` と元の `s`
-  - 「中止後に復活」：同じ `k`、`d === 0`
-  - 「通知した追加が中止」：同じ `k` で `d === 1`
-  - 「場所だけ」「終日への切り替え」：変更として1通
-  - 「送信で例外」：例外が外へ出て、保存データは変わらず、次の実行で送られる
-  - 「タイトルが `<b>&`」：HTMLに `&lt;b&gt;&amp;`
-  - 「早い日へ動いて週の前から始まる予定」：`from` がその前日まで広がる
-- [ ] **Step 2:** `node --test tests/change.test.js` → FAIL
-- [ ] **Step 3:** `sendWeeklyChanges` を実装。順序は、確認 → 送信 → `last`・`touched`・`from` を更新して保存
-- [ ] **Step 4:** `sendTestChangeMail` のテストと実装：`sendTestMail` と同じ印で、Aを1時間後へ変更、Bを中止、新しいC（`WKTEST00004`）を追加。保存データは変えない
-- [ ] **Step 5:** `setupTrigger` のテストと実装：`sendWeeklySchedule`（月曜）と `sendWeeklyChanges`（毎日）を `SEND_HOUR` 時台に作る。2回実行しても各1つ。他の関数のトリガーは消さない
-- [ ] **Step 6:** `node --test tests/` → 全件PASS
-- [ ] **Step 7:** コミット `週途中の予定変更を毎朝メールで通知`
+- [ ] **Step 1:** 失敗するテストを書く：変化なし・月曜・保存なし・別の週は0通／変更・追加・中止で1通（文言、`o`、`d`、中止に `s` なし）／同じ変更は翌日送らない／火・水の別々の変更が水曜に両方載る／元に戻る／復活／通知した追加の中止／場所だけ／終日への切り替え／送信失敗で保存が変わらず次に送る／`<b>&` のエスケープ／`.` の置き換え／予定追加の正規表現に一致しない／同じ内容の別の予定が残る中止は登録データに入らない／同じ内容で作り直された予定
+- [ ] **Step 2:** Run: `node --test tests/change.test.js` Expected: FAIL
+- [ ] **Step 3:** 実装。確認 → 送信 → `last`・`touched`・`sent` を更新して保存
+- [ ] **Step 4:** `sendTestChangeMail` のテストと実装：`testItems_()` のAを1時間後へ変更、Bを中止、Cを追加。保存データは変えない
+- [ ] **Step 5:** `setupTrigger` のテストと実装：月曜と毎日の2つ。2回実行しても各1つ。他の関数のトリガーは消さない
+- [ ] **Step 6:** Run: `node --test tests/*.test.js` Expected: 全件PASS
+- [ ] **Step 7:** コミット
 
-### Task 4: ショートカットの手順書とREADME
+### Task 4: 手順書とREADME
 
-**Files:** Modify `shortcut/README.md`, `README.md`
+**Files:** Create `shortcut/README-change.md` / Modify `README.md`
 
-**Interfaces:** Consumes: 登録データの `k`, `d`, `from`, `to` と、Task 0で確認したアクション名・方法
-
-- [ ] **Step 1:** `shortcut/README.md` の「完成形」と手順を更新する。繰り返しの中の順序：`k`・`d` を取得 → `from`〜`to` でメモに `k` を含む予定を検索し変数 **古い予定** へ → `d` が1でなければ今までの処理（日付の変換を含む）で登録し、メモに `k` を入れる → **古い予定** を削除
-- [ ] **Step 2:** 今のショートカットからの修正手順を別の節で書く。複製してから直す、どのアクションの前後に何を足すか、を示す。実物にある「時刻指定は5分前に通知、終日は通知なし」と選択画面の文言も反映する
-- [ ] **Step 3:** `README.md` を更新する：使い方（変更メール）、構成、登録データの表、既知の制約（導入前の登録分は対象外、長押しが必要、反映は翌朝以降、メモの印を消すと照合できない）、テストの実行方法
-- [ ] **Step 4:** 導入順を `README.md` に書く：ショートカットを修正 → GASの3ファイル（`Debug.gs` は任意）を配置 → `sendTestMail` → `sendTestChangeMail` → `setupTrigger`。変更メールは次の月曜の送信後から始まる
-- [ ] **Step 5:** コミット `変更の反映に対応したショートカットの手順を追加`
+- [ ] **Step 1:** 「予定変更」の作り方を書く。「予定追加」を複製して直す手順にし、アクション名は実機確認前と明記する。タイトルの条件なしで削除しないよう警告を入れる
+- [ ] **Step 2:** `README.md` に、使い方、構成、設定、登録データ、既知の制約、導入手順、テスト方法を足す
+- [ ] **Step 3:** コミット
 
 ### Task 5: 実機確認（ユーザー作業）
 
-- [ ] `sendTestMail` の3件を登録 → `sendTestChangeMail` の3件を反映。結果：Aは1時間後に1件だけ、Bは消える、終日は1件のまま、Cが増える
-- [ ] 同じ変更メールをもう一度反映しても件数が増えない
-- [ ] メモに印のない同名の予定が残る
+- [ ] 事前確認：タイトルで検索し、共有シートから削除できるか。アクションの正しい名前
+- [ ] `sendTestMail` を「予定追加」で登録 → 同じ日に `sendTestChangeMail` を「予定変更」で反映 → Aは1時間後に1件、Bは消える、終日は1件のまま、Cが増える
+- [ ] もう一度反映しても件数が増えない
