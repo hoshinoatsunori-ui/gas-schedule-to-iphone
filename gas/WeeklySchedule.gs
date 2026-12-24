@@ -10,7 +10,8 @@
  * 関数
  *  - sendWeeklySchedule : 本番送信
  *  - sendTestMail       : 動作確認用（ダミー予定3件）
- *  - setupTrigger       : 月曜朝の時間主導トリガーを作成（初回に1回だけ実行）
+ *  - setupTrigger       : 月曜朝と毎朝（変更の確認）の時間主導トリガーを作成（初回に1回だけ実行）
+ * 週の途中の変更メールは ChangeNotice.gs、その記録は WeekState.gs
  *
  * 登録データ：下記JSONを buildToken_() で英数字の1語（WKSCHED...）に変換してメールに載せる
  * 元のJSON形式
@@ -26,6 +27,7 @@ const CONFIG = {
   TO_ADDRESS: 'xxx@example.com',   // 送信先（iPhoneで受信するアドレス）
   SEND_HOUR: 7,                    // 送信時刻（この時台のどこかで実行される）
   SHORTCUT_NAME: '予定追加',        // iPhone側のショートカット名（案内文に表示するだけ）
+  CHANGE_SHORTCUT_NAME: '予定変更', // 変更メール用のショートカット名（同上）
 };
 
 const DAYS_JA = ['日', '月', '火', '水', '木', '金', '土'];
@@ -188,12 +190,19 @@ function buildEvent_(it) {
 
 function setupTrigger() {
   ScriptApp.getProjectTriggers()
-    .filter(t => t.getHandlerFunction() === 'sendWeeklySchedule')
+    .filter(t => ['sendWeeklySchedule', 'sendWeeklyChanges'].includes(t.getHandlerFunction()))
     .forEach(t => ScriptApp.deleteTrigger(t));
 
   ScriptApp.newTrigger('sendWeeklySchedule')
     .timeBased()
     .onWeekDay(ScriptApp.WeekDay.MONDAY)
+    .atHour(CONFIG.SEND_HOUR)
+    .create();
+
+  // 週の途中の変更を毎朝確認する（月曜は何もしない）
+  ScriptApp.newTrigger('sendWeeklyChanges')
+    .timeBased()
+    .everyDays(1)
     .atHour(CONFIG.SEND_HOUR)
     .create();
 }
