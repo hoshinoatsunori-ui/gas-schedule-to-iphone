@@ -42,7 +42,14 @@ const COPY_LINK_BASE = 'https://example.com/#';
 
 function sendWeeklySchedule() {
   const start = getMondayStart_(new Date());
-  const end = new Date(start);
+  const items = fetchWeekItems_(start);
+  const rangeLabel = weekLabel_(start);
+  sendMail_(`【今週の予定】${rangeLabel}`, `${rangeLabel} の予定`, items);
+}
+
+/** 月曜0:00から1週間の予定を取得する */
+function fetchWeekItems_(monday) {
+  const end = new Date(monday);
   end.setDate(end.getDate() + 7);
 
   const cal = CONFIG.CALENDAR_ID === 'primary'
@@ -50,20 +57,29 @@ function sendWeeklySchedule() {
     : CalendarApp.getCalendarById(CONFIG.CALENDAR_ID);
   if (!cal) throw new Error(`カレンダーが見つかりません: ${CONFIG.CALENDAR_ID}`);
 
-  const items = cal.getEvents(start, end).map(ev => ({
+  return cal.getEvents(monday, end).map(ev => ({
+    id: ev.getId(),
     title: ev.getTitle() || '(無題)',
     start: ev.getStartTime(),
     end: ev.getEndTime(),
     allDay: ev.isAllDayEvent(),
     location: ev.getLocation() || '',
   }));
+}
 
-  const rangeLabel = `${fmt_(start, 'M/d')}〜${fmt_(new Date(end.getTime() - 1), 'M/d')}`;
-  sendMail_(`【今週の予定】${rangeLabel}`, `${rangeLabel} の予定`, items);
+/** 「12/21〜12/27」の形にする */
+function weekLabel_(monday) {
+  const sunday = new Date(monday);
+  sunday.setDate(sunday.getDate() + 6);
+  return `${fmt_(monday, 'M/d')}〜${fmt_(sunday, 'M/d')}`;
 }
 
 /** 動作確認用：明日の時刻指定2件＋明後日の終日1件を送る */
 function sendTestMail() {
+  sendMail_('【テスト】予定一括登録', 'テスト送信', testItems_());
+}
+
+function testItems_() {
   const d1 = new Date();
   d1.setDate(d1.getDate() + 1);
   const at = (base, h, m) => { const x = new Date(base); x.setHours(h, m, 0, 0); return x; };
@@ -72,11 +88,11 @@ function sendTestMail() {
   const d3 = new Date(d2);
   d3.setDate(d3.getDate() + 1);
 
-  sendMail_('【テスト】予定一括登録', 'テスト送信', [
+  return [
     { title: 'テスト予定A', start: at(d1, 10, 0), end: at(d1, 11, 0), allDay: false, location: 'テスト会議室' },
     { title: 'テスト予定B', start: at(d1, 14, 30), end: at(d1, 15, 0), allDay: false, location: '' },
     { title: 'テスト終日', start: at(d2, 0, 0), end: at(d3, 0, 0), allDay: true, location: '' },
-  ]);
+  ];
 }
 
 function sendMail_(subject, heading, items) {
@@ -122,15 +138,19 @@ function sendMail_(subject, heading, items) {
   const token = buildToken_({ labels, events });
 
   // 登録ボタンは見出しの直後（メール先頭）に置く
-  html += `<p style="margin:8px 0 4px"><a href="${COPY_LINK_BASE}${token}" style="display:inline-block;`
-       + 'padding:8px 16px;border:1px solid #1a73e8;border-radius:16px;color:#1a73e8;text-decoration:none">'
-       + 'iPhoneに登録（長押し）</a></p>'
-       + `<p style="margin:0 0 12px;font-size:11px;color:#888">長押し →「共有…」→「${escHtml_(CONFIG.SHORTCUT_NAME)}」`
-       + '（または「リンクをコピー」してショートカットを実行）</p>'
-       + listHtml;
+  html += buildButtonHtml_(token, 'iPhoneに登録（長押し）', CONFIG.SHORTCUT_NAME) + listHtml;
   text += `\n---- 登録データ ----\n${token}\n`;
 
   GmailApp.sendEmail(CONFIG.TO_ADDRESS, subject, text, { htmlBody: html });
+}
+
+/** 長押しで共有するボタンと案内文 */
+function buildButtonHtml_(token, caption, shortcutName) {
+  return `<p style="margin:8px 0 4px"><a href="${COPY_LINK_BASE}${token}" style="display:inline-block;`
+       + 'padding:8px 16px;border:1px solid #1a73e8;border-radius:16px;color:#1a73e8;text-decoration:none">'
+       + `${escHtml_(caption)}</a></p>`
+       + `<p style="margin:0 0 12px;font-size:11px;color:#888">長押し →「共有…」→「${escHtml_(shortcutName)}」`
+       + '（または「リンクをコピー」してショートカットを実行）</p>';
 }
 
 /* ========== 登録データ ========== */
@@ -142,12 +162,12 @@ function sendMail_(subject, heading, items) {
  * ・Base64の '=' を出さないため、JSONの末尾に空白を足してバイト数を3の倍数にする
  * ショートカット側では逆順（'_p'→'+', '_s'→'/', Base64デコード）で復元する
  */
-function buildToken_(obj) {
+function buildToken_(obj, prefix = TOKEN_PREFIX) {
   let json = JSON.stringify(obj);
   const byteLen = str => Utilities.newBlob(str).getBytes().length;
   while (byteLen(json) % 3 !== 0) json += ' ';
   const b64 = Utilities.base64Encode(json, Utilities.Charset.UTF_8);
-  return TOKEN_PREFIX + b64.replace(/\+/g, '_p').replace(/\//g, '_s');
+  return prefix + b64.replace(/\+/g, '_p').replace(/\//g, '_s');
 }
 
 function buildEvent_(it) {
